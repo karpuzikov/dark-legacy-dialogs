@@ -5,6 +5,9 @@ line in the mod's header.
 
 ## [Unreleased]
 
+### Added
+- **Dark title bars in every program** (setting, off by default): other programs' own windows (FastStone MaxView...) get Windows' dark title bar while Windows is in dark mode. Only the title bar changes; turning it off or unloading restores it.
+
 ### Fixed
 - **DxDiag**: the page went blank when the window lost focus. Its tab control sits above its page dialogs, and our tab repaint (on focus change) painted the pane over them. Visible page dialogs are now kept out of the tab's paint.
 - **Check boxes in list views** (Disk Cleanup's "Files to delete", upstream issue #1): checked and unchecked boxes looked identical. Windows 11's dark theme draws a dark tick on a light accent fill and a bordered empty box on a dark fill; the picture classifier read both as "mixed". It now compares against the box's own fill.

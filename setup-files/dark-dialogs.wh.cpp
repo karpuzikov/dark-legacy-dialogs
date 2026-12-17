@@ -238,6 +238,9 @@ sign-in screen, and programs that are not Windows' own tools.
 - appWindows: true
   $name: Dark app windows
   $description: Also darken the title bar, menu bar, tree, list, toolbar and status bar of classic app windows (Registry Editor, Device Manager and other MMC consoles)
+- darkTitleBars: false
+  $name: Dark title bars in every program
+  $description: Also give the title bar of other programs' own windows (image viewers, editors...) Windows' dark title bar while Windows is in dark mode. Only the title bar changes. Needs the program to be on the inclusion list or the mod set to every program
 - customScrollbars: true
   $name: Custom scroll bars
   $description: Draw every scroll bar in the mod's dark design while dark mode is on
@@ -8911,9 +8914,15 @@ LRESULT CALLBACK CrumbPopupSubclassProc(HWND popup, UINT msg, WPARAM wParam, LPA
 
 void InstOnFormCreated(HWND form);  // installer redesign (namespace Inst)
 
+extern std::atomic<bool> g_darkTitleBars;  // with the title bars of other programs
+void SetForeignTitleBar(HWND hwnd, bool dark);
+
 void OnWindowCreated(HWND hwnd) {
     if (!g_active || (g_isExplorer && IsDesktopWindow(hwnd))) {
         return;
+    }
+    if (g_darkTitleBars && g_isDark) {
+        SetForeignTitleBar(hwnd, true);
     }
     if (g_isExplorer && g_controlPanel) {
         HWND parent = GetParent(hwnd);
@@ -12527,6 +12536,59 @@ bool IsExplorerProcess() {
     return _wcsicmp(slash ? slash + 1 : path, L"explorer.exe") == 0;
 }
 
+// ---------------------------------------------------------------------------
+// Dark title bars for other programs' own windows (optional setting). Only
+// the DWM title-bar flag is changed, and only on windows we tagged, so
+// turning the setting off or unloading puts back exactly what was there.
+// ---------------------------------------------------------------------------
+std::atomic<bool> g_darkTitleBars{false};
+constexpr wchar_t kPropTitleDark[] = L"WhDarkDlg.TitleBar";
+
+bool WantsForeignTitleBar(HWND hwnd) {
+    if (!IsTopLevel(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr ||
+        (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION) {
+        return false;
+    }
+    wchar_t className[96] = L"";
+    GetClassNameW(hwnd, className, ARRAYSIZE(className));
+    // Dialogs have their own code; modern windows draw themselves.
+    for (const wchar_t* skip : {L"#32770", L"ApplicationFrameWindow", L"Windows.UI.Core.CoreWindow",
+                                L"WinUIDesktopWin32WindowClass", L"Microsoft.UI.Content"}) {
+        if (IsClassName(className, skip)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void SetForeignTitleBar(HWND hwnd, bool dark) {
+    if (dark) {
+        if (HasProp(hwnd, kPropTitleDark) || !WantsForeignTitleBar(hwnd)) {
+            return;
+        }
+        BOOL on = TRUE;
+        if (SUCCEEDED(DwmSetWindowAttribute(hwnd, kDwmUseImmersiveDarkMode, &on, sizeof(on)))) {
+            SetPropW(hwnd, kPropTitleDark, reinterpret_cast<HANDLE>(1));
+        }
+    } else if (RemovePropW(hwnd, kPropTitleDark)) {
+        BOOL off = FALSE;
+        DwmSetWindowAttribute(hwnd, kDwmUseImmersiveDarkMode, &off, sizeof(off));
+    }
+}
+
+BOOL CALLBACK ForeignTitleBarProc(HWND hwnd, LPARAM dark) {
+    DWORD process = 0;
+    GetWindowThreadProcessId(hwnd, &process);
+    if (process == GetCurrentProcessId()) {
+        SetForeignTitleBar(hwnd, dark != 0);
+    }
+    return TRUE;
+}
+
+void ApplyForeignTitleBars(bool dark) {
+    EnumWindows(ForeignTitleBarProc, dark ? 1 : 0);
+}
+
 void Activate() {
     if (g_scrollOnly) {
         g_isDark = ReadSystemDark();
@@ -12534,12 +12596,18 @@ void Activate() {
         // system's dark mode in every program, not only in the dialogs.
         UxDark::EnableForProcess();
         g_active = true;
+        if (g_darkTitleBars && g_isDark) {
+            ApplyForeignTitleBars(true);
+        }
         return;
     }
     RefreshDarkState();
     UxDark::EnableForProcess();
     g_active = true;
     ForEachExistingDialog(true);
+    if (g_darkTitleBars && g_isDark) {
+        ApplyForeignTitleBars(true);
+    }
     if (g_controlPanel) {
         AttachExistingPageHosts();
     }
@@ -12547,6 +12615,7 @@ void Activate() {
 
 void Deactivate() {
     g_active = false;
+    ApplyForeignTitleBars(false);
     if (g_scrollOnly) {
         UxDark::RestoreForProcess();
         return;
@@ -22059,6 +22128,7 @@ BOOL Wh_ModInit() {
     g_appWindows = !g_dialogsOnly && Wh_GetIntSetting(L"appWindows") != 0;
     g_controlPanel = Wh_GetIntSetting(L"controlPanel") != 0;
     g_customScrollbars = Wh_GetIntSetting(L"customScrollbars") != 0;
+    g_darkTitleBars = Wh_GetIntSetting(L"darkTitleBars") != 0;
     if (g_dialogsOnly) {
         Wh_Log(L"Added by hand: Windows' dialogs only");
     }
@@ -22451,6 +22521,11 @@ BOOL Wh_ModSettingsChanged(BOOL* reload) {
     bool controlPanel = Wh_GetIntSetting(L"controlPanel") != 0;
     g_customScrollbars = Wh_GetIntSetting(L"customScrollbars") != 0;
     bool controlPanelChanged = g_controlPanel.exchange(controlPanel) != controlPanel;
+    bool titleBars = Wh_GetIntSetting(L"darkTitleBars") != 0;
+    bool titleBarsChanged = g_darkTitleBars.exchange(titleBars) != titleBars;
+    if (titleBarsChanged && nowActive) {
+        ApplyForeignTitleBars(titleBars && g_isDark);
+    }
     if (g_scrollOnly) {
         if (wasActive != nowActive) {
             nowActive ? Activate() : Deactivate();
